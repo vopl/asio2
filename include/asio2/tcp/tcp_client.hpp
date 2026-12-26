@@ -122,7 +122,11 @@ namespace asio2::detail
 		 */
 		~tcp_client_impl_t()
 		{
-			this->stop();
+			// The last owner of a finished client may be released in the io_context thread
+			// (io_t::unregobj), where stop() would only queue its events on the object being destroyed.
+			// A stopped client owns nothing that stop() would release.
+			if (!this->is_stopped())
+				this->stop();
 		}
 
 		/**

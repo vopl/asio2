@@ -148,19 +148,32 @@ namespace asio2::detail
 				{
 					derive._handle_close(ec, this_ptr, defer_event
 					{
-						[&derive, this_ptr](event_queue_guard<derived_t> g) mutable
+						[&derive, ec, this_ptr](event_queue_guard<derived_t> g) mutable
 						{
 							// Use disp_event to ensure that reconnection will not executed until
 							// all events are completed.
-							derive.disp_event([&derive, this_ptr = std::move(this_ptr)]
+							derive.disp_event([&derive, ec, this_ptr = std::move(this_ptr)]
 							(event_queue_guard<derived_t> g) mutable
 							{
-								detail::ignore_unused(this_ptr, g);
-
 								if (derive.reconnect_enable_)
+								{
 									derive._wake_reconnect_timer();
-								else
-									derive._stop_reconnect_timer();
+									return;
+								}
+
+								derive._stop_reconnect_timer();
+
+								// The user may have restarted the client in the bind_disconnect callback.
+								if (derive.state_.load() != state_t::stopped)
+									return;
+
+								// io_t::objects_ owns a shared_ptr of this client, and only stop() used to
+								// release it. Release it here as well, but only after the client has been
+								// finished like stop() does: otherwise the destructor runs later in the
+								// io_context thread and calls stop() on the object being destroyed.
+								derive._do_stop(ec, std::move(this_ptr), defer_event(std::move(g)));
+
+								derive.io_->unregobj(&derive);
 							}, std::move(g));
 						}, chain.move_guard()
 					});
