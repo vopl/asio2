@@ -46,6 +46,15 @@ namespace asio2::detail
 	ASIO2_CLASS_FORWARD_DECLARE_TCP_SESSION;
 	ASIO2_CLASS_FORWARD_DECLARE_TCP_CLIENT;
 
+	// What the server side of a socks5 command hands to the handshake: the timer that completes when the back
+	// client has finished connecting and where that result is stored. The result is passed explicitly - the
+	// thread local last error is overwritten by other handlers of the io thread before the waiter resumes.
+	struct socks5_server_cmd_result
+	{
+		asio::steady_timer*         connect_finish_timer = nullptr;
+		std::shared_ptr<error_code> connect_ec;
+	};
+
 	template<class SocketT, class Sock5OptT, class CommandCallback>
 	class socks5_server_handshake_op : public asio::coroutine
 	{
@@ -103,7 +112,11 @@ namespace asio2::detail
 		asio::ip::address bnd_addr{};
 		std::uint16_t     bnd_port{};
 
-		asio::steady_timer* connect_finish_timer = nullptr;
+		asio::steady_timer*              connect_finish_timer = nullptr;
+		// The connect result of the back client, kept until the reply is written: after that the ec parameter
+		// belongs to the write.
+		error_code                       connect_result{};
+		detail::socks5_server_cmd_result cmd_result;
 
 		inline bool check_auth()
 		{
@@ -514,36 +527,40 @@ namespace asio2::detail
 
 				if (cmd == socks5::command::connect || cmd == socks5::command::udp_associate)
 				{
-					connect_finish_timer = cmd_cb_(*this);
+					cmd_result = cmd_cb_(*this);
+
+					connect_finish_timer = cmd_result.connect_finish_timer;
 
 					if (!connect_finish_timer)
 					{
-						if (!ec)
-							ec = socks5::make_error_code(socks5::error::host_unreachable);
+						connect_result = ec ? ec : socks5::make_error_code(socks5::error::host_unreachable);
 					}
 					else
 					{
 						ASIO_CORO_YIELD
 							connect_finish_timer->async_wait(std::move(self));
 
-						ec = get_last_error();
+						connect_result = cmd_result.connect_ec ? *cmd_result.connect_ec : error_code(asio::error::operation_aborted);
 					}
 
-					if (!ec)
+					if (!connect_result)
 						p[1] = char(0x00);
-					else if (ec == asio::error::network_unreachable)
+					else if (connect_result == asio::error::network_unreachable)
 						p[1] = char(0x03);
-					else if (ec == asio::error::host_unreachable || ec == asio::error::host_not_found)
+					else if (connect_result == asio::error::host_unreachable || connect_result == asio::error::host_not_found)
 						p[1] = char(0x04);
-					else if (ec == asio::error::connection_refused)
+					else if (connect_result == asio::error::connection_refused)
 						p[1] = char(0x05);
-					else if (ec)
+					else
 						p[1] = char(0x01);
 
 					ASIO_CORO_YIELD
 						asio::async_write(socket_, strbuf, asio::transfer_exactly(bytes), std::move(self));
-					if (ec)
+					if (connect_result)
+					{
+						ec = connect_result;
 						goto end;
+					}
 				}
 				else/* if (cmd == socks5::command::bind)*/
 				{
@@ -576,7 +593,7 @@ namespace asio2
 	 * @brief Perform the socks5 handshake asynchronously in the client role.
 	 * @param socket - The asio::ip::tcp::socket object reference.
 	 * @param socks5_opt - The socks5 option, must contains the socks5 proxy server ip and port.
-	 * @param cmd_cb - command callback. Signature: asio::steady_timer*(auto& s5_server_handshake_op){}
+	 * @param cmd_cb - command callback. Signature: asio2::detail::socks5_server_cmd_result(auto& s5_server_handshake_op){}
 	 * @param token - The completion handler to invoke when the operation completes.
 	 *    The implementation takes ownership of the handler by performing a decay-copy.
 	 *	  The equivalent function signature of the handler must be:
