@@ -191,7 +191,7 @@ namespace asio2::detail
 
 		template<typename DeferEvent, bool IsSession = args_t::is_session>
 		inline typename std::enable_if_t<IsSession, void>
-		_post_close(const error_code& ec, std::shared_ptr<derived_t> this_ptr, state_t old_state, DeferEvent chain)
+		_post_close(const error_code& ec, std::shared_ptr<derived_t> this_ptr, state_t /*old_state*/, DeferEvent chain)
 		{
 			derived_t& derive = static_cast<derived_t&>(*this);
 
@@ -208,7 +208,7 @@ namespace asio2::detail
 
 			// First ensure that all send and recv events are not executed again
 			derive.disp_event(
-			[&derive, ec, old_state, this_ptr = std::move(this_ptr), e = chain.move_event()]
+			[&derive, ec, this_ptr = std::move(this_ptr), e = chain.move_event()]
 			(event_queue_guard<derived_t> g) mutable
 			{
 				// All pending sending events will be cancelled when code run to here.
@@ -221,12 +221,12 @@ namespace asio2::detail
 				defer_event chain(std::move(e), std::move(g));
 
 				asio::post(derive.io_->context(), make_allocator(derive.wallocator(),
-				[&derive, ec, old_state, this_ptr = std::move(this_ptr), chain = std::move(chain)]
+				[&derive, ec, this_ptr = std::move(this_ptr), chain = std::move(chain)]
 				() mutable
 				{
 					// Second ensure that this session has removed from the session map.
 					derive.sessions_.erase(this_ptr,
-					[&derive, ec, old_state, this_ptr, chain = std::move(chain)]
+					[&derive, ec, this_ptr, chain = std::move(chain)]
 					(bool erased) mutable
 					{
 						set_last_error(ec);
@@ -234,7 +234,10 @@ namespace asio2::detail
 						state_t expected = state_t::stopping;
 						if (derive.state_.compare_exchange_strong(expected, state_t::stopped))
 						{
-							if (old_state == state_t::started && erased)
+							// A session closed before its connect or handshake completed is reported as well:
+							// otherwise an accepted socket that goes away silently leaves an accept with no
+							// matching disconnect, which can't be told from a leaked one.
+							if (erased)
 								derive._fire_disconnect(const_cast<std::shared_ptr<derived_t>&>(this_ptr));
 						}
 						else
