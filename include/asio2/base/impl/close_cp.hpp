@@ -227,18 +227,19 @@ namespace asio2::detail
 					// Second ensure that this session has removed from the session map.
 					derive.sessions_.erase(this_ptr,
 					[&derive, ec, this_ptr, chain = std::move(chain)]
-					(bool erased) mutable
+					(bool /*erased*/) mutable
 					{
 						set_last_error(ec);
 
 						state_t expected = state_t::stopping;
 						if (derive.state_.compare_exchange_strong(expected, state_t::stopped))
 						{
-							// A session closed before its connect or handshake completed is reported as well:
-							// otherwise an accepted socket that goes away silently leaves an accept with no
-							// matching disconnect, which can't be told from a leaked one.
-							if (erased)
-								derive._fire_disconnect(const_cast<std::shared_ptr<derived_t>&>(this_ptr));
+							// A session joins the session manager only once its connect or handshake has
+							// succeeded, and most closures happen before that: a handshake that failed or
+							// timed out, a peer that went away. Its outcome is reported as well, otherwise
+							// an accepted socket can leave an accept with no matching disconnect, which
+							// can't be told from a leaked one.
+							derive._fire_disconnect(const_cast<std::shared_ptr<derived_t>&>(this_ptr));
 						}
 						else
 						{
