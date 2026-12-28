@@ -56,6 +56,10 @@ namespace asio2::detail
 		{
 			derived_t& derive = static_cast<derived_t&>(*this);
 
+			// The silence timer counts activity, and a session that only sends is not silent: without this
+			// a peer that just receives (a download, a client behind a relay) is closed after the silence timeout.
+			derive.update_alive_time();
+
 			if constexpr (has_member_dgram<derived_t>::value)
 			{
 				if (derive.dgram_)

@@ -17,6 +17,7 @@
 
 #include <memory>
 #include <future>
+#include <functional>
 #include <utility>
 #include <string_view>
 
@@ -235,7 +236,16 @@ namespace asio2::detail
 					std::ignore = true;
 				}
 
-				derive._post_recv(std::move(this_ptr), std::move(ecs));
+				if (derive.recv_paused_ && derive.is_started())
+				{
+					// The recv callback has asked to read no more: the completion is kept until
+					// resume, and it keeps the session up all that time.
+					derive._tcp_keep_recv(std::move(this_ptr), std::move(ecs));
+				}
+				else
+				{
+					derive._post_recv(std::move(this_ptr), std::move(ecs));
+				}
 			}
 			else
 			{
@@ -269,7 +279,53 @@ namespace asio2::detail
 			// handler returns. The connection class's destructor closes the socket.
 		}
 
+		inline void _tcp_pause_recv()
+		{
+			derived_t& derive = static_cast<derived_t&>(*this);
+
+			ASIO2_ASSERT(derive.io_->running_in_this_thread());
+
+			this->recv_paused_ = true;
+		}
+
+		inline void _tcp_resume_recv()
+		{
+			derived_t& derive = static_cast<derived_t&>(*this);
+
+			ASIO2_ASSERT(derive.io_->running_in_this_thread());
+
+			this->recv_paused_ = false;
+
+			std::function<void()> resume = std::exchange(this->recv_resume_, nullptr);
+
+			// A stopped session reads no more: the completion is dropped, and it releases the session.
+			if (resume && derive.is_started())
+				resume();
+		}
+
+		template<typename C>
+		inline void _tcp_keep_recv(std::shared_ptr<derived_t> this_ptr, std::shared_ptr<ecs_t<C>> ecs)
+		{
+			derived_t& derive = static_cast<derived_t&>(*this);
+
+			// The completion moves its holders, so it can not be stored as it is.
+			auto resume = [&derive, this_ptr = std::move(this_ptr), ecs = std::move(ecs)]() mutable
+			{
+				derive._post_recv(std::move(this_ptr), std::move(ecs));
+			};
+
+			this->recv_resume_ = [resume = std::make_shared<decltype(resume)>(std::move(resume))]()
+			{
+				(*resume)();
+			};
+		}
+
 	protected:
+		/// Set by pause_recv: the read completion is kept instead of being posted.
+		bool                                  recv_paused_ = false;
+
+		/// The kept read completion of a paused session; it holds the session up as well.
+		std::function<void()>                 recv_resume_;
 	};
 }
 

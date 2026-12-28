@@ -135,7 +135,7 @@ namespace asio2::detail
 
 	protected:
 		template<class T>
-		inline asio::steady_timer* _handle_socks5_command(
+		inline asio2::detail::socks5_server_cmd_result _handle_socks5_command(
 			std::shared_ptr<derived_t> session_ptr, T& s5_server_handshake_op)
 		{
 			ASIO2_ASSERT(session_ptr->running_in_this_thread());
@@ -143,12 +143,18 @@ namespace asio2::detail
 			auto host = s5_server_handshake_op.host;
 			auto port = s5_server_handshake_op.port;
 
+			// Until the back client reports its result the command counts as aborted: the handshake also
+			// resumes when the back client is destroyed before it has connected.
+			auto connect_ec = std::make_shared<error_code>(asio::error::operation_aborted);
+
 			if (s5_server_handshake_op.cmd == socks5::command::connect)
 			{
 				auto back_client = std::make_shared<asio2::socks5_tcp_transfer>(
 					this->derived().buffer().pre_size(),
 					max_buffer_size,
 					this->io_);
+
+				back_client->connect_ec_ = connect_ec;
 
 			#if defined(ASIO2_SOCKS5_BIND_LOCAL_ENDPOINT)
 				back_client->bind_init([session_ptr, pback_client = back_client.get()]() mutable
@@ -179,18 +185,20 @@ namespace asio2::detail
 
 				// async start the back client.
 				if (!back_client->async_start(std::move(host), std::move(port)))
-					return nullptr;
+					return {};
 
 				// set timer expire, the socks5 async handshake will wait this timer by coroutine.
 				back_client->connect_finish_timer_->expires_after(std::chrono::steady_clock::duration::max());
 
 				this->back_client_ = back_client;
 
-				return back_client->connect_finish_timer_.get();
+				return { back_client->connect_finish_timer_.get(), std::move(connect_ec) };
 			}
 			else if (s5_server_handshake_op.cmd == socks5::command::udp_associate)
 			{
 				auto back_client = std::make_shared<asio2::socks5_udp_transfer>(this->io_);
+
+				back_client->connect_ec_ = connect_ec;
 
 				back_client->bind_start(
 				[strbuf = s5_server_handshake_op.stream.get(), pback_client = back_client.get()]() mutable
@@ -242,18 +250,18 @@ namespace asio2::detail
 
 				// async start the back client
 				if (!back_client->async_start(std::move(host), 0))
-					return nullptr;
+					return {};
 
 				// set timer expire, the socks5 async handshake will wait this timer by coroutine.
 				back_client->connect_finish_timer_->expires_after(std::chrono::steady_clock::duration::max());
 
 				this->back_client_ = back_client;
 
-				return back_client->connect_finish_timer_.get();
+				return { back_client->connect_finish_timer_.get(), std::move(connect_ec) };
 			}
 			else
 			{
-				return nullptr;
+				return {};
 			}
 		}
 

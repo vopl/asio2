@@ -298,6 +298,25 @@ namespace asio2::detail
 		}
 
 		/**
+		 * @brief read no more once the current receive is over, until resume_recv
+		 * This function must be called in the session's io_context thread.
+		 */
+		inline void pause_recv()
+		{
+			this->derived()._tcp_pause_recv();
+		}
+
+		/**
+		 * @brief read again a session paused by pause_recv
+		 * A stopped session stays stopped: the paused read is dropped instead.
+		 * This function must be called in the session's io_context thread.
+		 */
+		inline void resume_recv()
+		{
+			this->derived()._tcp_resume_recv();
+		}
+
+		/**
 		 * @brief get this object hash key,used for session map
 		 */
 		inline key_type hash_key() const noexcept

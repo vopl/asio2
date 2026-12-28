@@ -67,7 +67,9 @@ namespace asio2::detail
 		 */
 		~socks5_client_impl_t()
 		{
-			this->stop();
+			// see ~tcp_client_impl_t
+			if (!this->is_stopped())
+				this->stop();
 		}
 
 		/**

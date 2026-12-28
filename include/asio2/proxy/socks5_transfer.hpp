@@ -114,6 +114,11 @@ namespace asio2::detail
 			const error_code& ec,
 			std::shared_ptr<derived_t> this_ptr, std::shared_ptr<ecs_t<C>> ecs, DeferEvent chain)
 		{
+			// The socks5 server handshake reads the connect result from here after its wait resumes. The thread
+			// local last error does not work for that: handlers queued before the resumption overwrite it.
+			if (this->connect_ec_)
+				*this->connect_ec_ = ec;
+
 			detail::cancel_timer(*(this->derived().connect_finish_timer_));
 
 			super::_handle_connect(ec, std::move(this_ptr), std::move(ecs), std::move(chain));
@@ -121,6 +126,8 @@ namespace asio2::detail
 
 	protected:
 		std::shared_ptr<asio::steady_timer> connect_finish_timer_;
+		// Shared with the socks5 server handshake waiting for this connect; see socks5_server_cmd_result.
+		std::shared_ptr<error_code>         connect_ec_;
 	};
 }
 
